@@ -1,0 +1,404 @@
+#define BLYNK_TEMPLATE_ID "TMPL30hLBxk45"
+#define BLYNK_TEMPLATE_NAME "bms monitoring system 1"
+#define BLYNK_AUTH_TOKEN "RLHofVRYAEOvIX5dYXq6ivqN1mqlPsb9"
+
+#define BLYNK_PRINT Serial
+
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+
+char ssid[] = "Wokwi-GUEST";
+char pass[] = "";
+
+#define CELL1_PIN 32
+#define CELL2_PIN 33
+#define CELL3_PIN 34
+
+#define RELAY_PIN 26
+#define RED_LED 18
+#define GREEN_LED 19
+
+#define QUEUE_SIZE 20
+
+BlynkTimer timer;
+
+// Battery variables
+float cell1, cell2, cell3;
+float weakestCell, strongestCell;
+float cellImbalance;
+
+float batteryHealth;
+float riskScore;
+
+int relayStatus = 0;
+int faultStatus = 0;
+int faultCount = 0;
+int operatingState = 0;
+int wifiRSSI = -100;
+
+bool firstReading = true;
+
+// Maintenance message
+String maintenanceSuggestion = "System Normal";
+
+// FIFO Event Structure
+struct Event {
+  float c1, c2, c3;
+  float weakest, strongest;
+  int fault;
+  int relay;
+  int rssi;
+  unsigned long eventID;
+};
+
+Event eventQueue[QUEUE_SIZE];
+
+int front = 0;
+int rear = 0;
+int queueDepth = 0;
+
+unsigned long eventCounter = 0;
+unsigned long lastWiFiAttempt = 0;
+unsigned long lastBlynkAttempt = 0;
+
+Event previousEvent;
+
+// Read voltage
+float readVoltage(int pin) {
+  int adcValue = analogRead(pin);
+  return (adcValue * 3.3) / 4095.0;
+}
+
+// FIFO Queue
+void addEvent() {
+
+  Event e;
+
+  e.c1 = cell1;
+  e.c2 = cell2;
+  e.c3 = cell3;
+
+  e.weakest = weakestCell;
+  e.strongest = strongestCell;
+
+  e.fault = faultStatus;
+  e.relay = relayStatus;
+  e.rssi = wifiRSSI;
+
+  e.eventID = ++eventCounter;
+
+  if (queueDepth == QUEUE_SIZE) {
+    front = (front + 1) % QUEUE_SIZE;
+    queueDepth--;
+  }
+
+  eventQueue[rear] = e;
+
+  rear = (rear + 1) % QUEUE_SIZE;
+  queueDepth++;
+
+  Serial.println("Event Stored");
+}
+
+// Battery Health Calculation
+void calculateBatteryHealth() {
+
+  float averageVoltage =
+    (cell1 + cell2 + cell3) / 3.0;
+
+  // Simulation-based health indicator.
+  // Assumes a 0-3.3V potentiometer input range.
+  batteryHealth =
+    (averageVoltage / 3.3) * 100.0;
+
+  batteryHealth = constrain(
+    batteryHealth, 0, 100
+  );
+}
+
+// Risk Score Calculation
+void calculateRiskScore() {
+
+  riskScore = 0;
+
+  if (weakestCell < 1.0) {
+    riskScore += 50;
+  }
+
+  if (cellImbalance > 0.5) {
+    riskScore += 30;
+  }
+
+  if (cellImbalance > 1.0) {
+    riskScore += 20;
+  }
+
+  riskScore = constrain(riskScore, 0, 100);
+}
+
+// Operating State
+void calculateOperatingState() {
+  Blynk.virtualWrite(V14, maintenanceSuggestion);
+
+  if (faultStatus == 1 || riskScore >= 70) {
+
+    operatingState = 2;
+
+    maintenanceSuggestion =
+      "Critical: Immediate Maintenance Required";
+
+  }
+
+  else if (riskScore >= 30 ||
+           cellImbalance > 0.3) {
+
+    operatingState = 1;
+
+    maintenanceSuggestion =
+      "Warning: Check Cell Voltage";
+
+  }
+
+  else {
+
+    operatingState = 0;
+
+    maintenanceSuggestion =
+      "Normal: Battery Healthy";
+  }
+}
+
+// Read Battery
+void readBattery() {
+
+  cell1 = readVoltage(CELL1_PIN);
+  cell2 = readVoltage(CELL2_PIN);
+  cell3 = readVoltage(CELL3_PIN);
+
+  weakestCell = min(cell1, min(cell2, cell3));
+  strongestCell = max(cell1, max(cell2, cell3));
+
+  cellImbalance = strongestCell - weakestCell;
+
+  faultStatus = 0;
+
+  if (weakestCell < 1.0) {
+    faultStatus = 1;
+  }
+
+  static int previousFault = 0;
+
+  if (faultStatus == 1 && previousFault == 0) {
+    faultCount++;
+  }
+
+  previousFault = faultStatus;
+
+  relayStatus = faultStatus;
+
+  digitalWrite(RELAY_PIN, relayStatus);
+  digitalWrite(RED_LED, faultStatus);
+  digitalWrite(GREEN_LED, !faultStatus);
+  Serial.print("Red LED: ");
+Serial.println(digitalRead(RED_LED));
+
+Serial.print("Green LED: ");
+Serial.println(digitalRead(GREEN_LED));
+
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiRSSI = WiFi.RSSI();
+  }
+  else {
+    wifiRSSI = -100;
+  }
+
+  calculateBatteryHealth();
+
+  calculateRiskScore();
+
+  calculateOperatingState();
+Serial.print("Fault Status: ");
+Serial.println(faultStatus);
+
+Serial.print("Risk Score: ");
+Serial.println(riskScore);
+
+Serial.print("Maintenance: ");
+Serial.println(maintenanceSuggestion);
+  // Event change detection
+  bool changed = firstReading ||
+    abs(cell1 - previousEvent.c1) > 0.03 ||
+    abs(cell2 - previousEvent.c2) > 0.03 ||
+    abs(cell3 - previousEvent.c3) > 0.03 ||
+    faultStatus != previousEvent.fault ||
+    relayStatus != previousEvent.relay;
+
+  if (changed) {
+
+    addEvent();
+
+    previousEvent.c1 = cell1;
+    previousEvent.c2 = cell2;
+    previousEvent.c3 = cell3;
+
+    previousEvent.fault = faultStatus;
+    previousEvent.relay = relayStatus;
+
+    firstReading = false;
+  }
+
+  Serial.println("\n----- BMS DATA -----");
+
+  Serial.print("Cell 1: ");
+  Serial.println(cell1);
+
+  Serial.print("Cell 2: ");
+  Serial.println(cell2);
+
+  Serial.print("Cell 3: ");
+  Serial.println(cell3);
+
+  Serial.print("Battery Health: ");
+  Serial.println(batteryHealth);
+
+  Serial.print("Risk Score: ");
+  Serial.println(riskScore);
+
+  Serial.print("Fault Count: ");
+  Serial.println(faultCount);
+
+  Serial.print("Cell Imbalance: ");
+  Serial.println(cellImbalance);
+
+  Serial.print("Operating State: ");
+  Serial.println(operatingState);
+
+  // Send data to Blynk
+  if (Blynk.connected()) {
+
+    Blynk.virtualWrite(V0, cell1);
+    Blynk.virtualWrite(V1, cell2);
+    Blynk.virtualWrite(V2, cell3);
+
+    Blynk.virtualWrite(V3, weakestCell);
+    Blynk.virtualWrite(V4, strongestCell);
+
+    Blynk.virtualWrite(V5, relayStatus);
+    Blynk.virtualWrite(V6, faultStatus);
+
+    Blynk.virtualWrite(V7, wifiRSSI);
+    Blynk.virtualWrite(V8, queueDepth);
+
+    // Task 6
+    Blynk.virtualWrite(V9, batteryHealth);
+    Blynk.virtualWrite(V10, riskScore);
+    Blynk.virtualWrite(V11, faultCount);
+    Blynk.virtualWrite(V12, millis() / 1000);
+    Blynk.virtualWrite(V13, operatingState);
+    Blynk.virtualWrite(V14, maintenanceSuggestion);
+    Serial.print("Blynk Maintenance Sent: ");
+Serial.println(maintenanceSuggestion);
+    Blynk.virtualWrite(V15, cellImbalance);
+  }
+}
+
+// Upload FIFO Events
+void uploadEvent() {
+
+  if (!Blynk.connected()) return;
+
+  if (queueDepth == 0) return;
+
+  Event e = eventQueue[front];
+
+  // Task 5 Queue
+  Blynk.virtualWrite(V16, e.eventID);
+  Blynk.virtualWrite(V17, e.c1);
+  Blynk.virtualWrite(V18, e.c2);
+  Blynk.virtualWrite(V19, e.c3);
+  Blynk.virtualWrite(V20, e.fault);
+
+  front = (front + 1) % QUEUE_SIZE;
+
+  queueDepth--;
+
+  Blynk.virtualWrite(V8, queueDepth);
+
+  Serial.print("Uploaded Event: ");
+  Serial.println(e.eventID);
+}
+
+// WiFi Reconnection
+void connectionManager() {
+
+  unsigned long now = millis();
+
+  if (WiFi.status() != WL_CONNECTED) {
+
+    if (now - lastWiFiAttempt >= 5000) {
+
+      lastWiFiAttempt = now;
+
+      Serial.println("Reconnecting WiFi");
+
+      WiFi.begin(ssid, pass);
+      Serial.print("Red LED: ");
+Serial.println(digitalRead(RED_LED));
+
+Serial.print("Green LED: ");
+Serial.println(digitalRead(GREEN_LED));
+    }
+  }
+
+  else if (!Blynk.connected()) {
+
+    if (now - lastBlynkAttempt >= 5000) {
+
+      lastBlynkAttempt = now;
+
+      Serial.println("Connecting Blynk");
+
+      Blynk.connect(5000);
+    }
+  }
+}
+
+// Setup
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(GREEN_LED, OUTPUT);
+
+  analogReadResolution(12);
+
+  digitalWrite(RELAY_PIN, LOW);
+  digitalWrite(RED_LED, LOW);
+  digitalWrite(GREEN_LED, HIGH);
+
+  Serial.println("BMS Monitoring System Starting");
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(ssid, pass);
+
+  Blynk.config(BLYNK_AUTH_TOKEN);
+
+  timer.setInterval(2000L, readBattery);
+  timer.setInterval(1000L, uploadEvent);
+
+  timer.setInterval(1000L, connectionManager);
+
+}
+
+// Main Loop
+void loop() {
+
+  if (Blynk.connected()) {
+    Blynk.run();
+  }
+
+  timer.run();
+}
