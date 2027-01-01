@@ -1,0 +1,317 @@
+#define BLYNK_TEMPLATE_ID "TMPL30hLBxk45"
+#define BLYNK_TEMPLATE_NAME "bms monitoring system 1"
+#define BLYNK_AUTH_TOKEN "RLHofVRYAEOvIX5dYXq6ivqN1mqlPsb9"
+
+#define BLYNK_PRINT Serial
+
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+
+char ssid[] = "Wokwi-GUEST";
+char pass[] = "";
+
+#define CELL1_PIN 32
+#define CELL2_PIN 33
+#define CELL3_PIN 34
+
+#define RELAY_PIN 26
+#define RED_LED 18
+#define GREEN_LED 19
+
+#define QUEUE_SIZE 20
+
+BlynkTimer timer;
+
+// Battery variables
+float cell1, cell2, cell3;
+float weakestCell, strongestCell;
+
+int relayStatus = 0;
+int faultStatus = 0;
+int wifiRSSI = -100;
+
+bool wifiConnected = false;
+bool firstReading = true;
+
+// Event structure
+struct Event {
+  float c1, c2, c3;
+  float weakest, strongest;
+  int fault;
+  int relay;
+  int rssi;
+  unsigned long eventID;
+};
+
+Event eventQueue[QUEUE_SIZE];
+
+int front = 0;
+int rear = 0;
+int queueDepth = 0;
+
+unsigned long eventCounter = 0;
+unsigned long lastWiFiAttempt = 0;
+unsigned long lastBlynkAttempt = 0;
+
+Event previousEvent;
+
+// ADC voltage reading
+float readVoltage(int pin) {
+  int adcValue = analogRead(pin);
+  return (adcValue * 3.3) / 4095.0;
+}
+
+// Add event to FIFO queue
+void addEvent() {
+
+  Event e;
+
+  e.c1 = cell1;
+  e.c2 = cell2;
+  e.c3 = cell3;
+
+  e.weakest = weakestCell;
+  e.strongest = strongestCell;
+
+  e.fault = faultStatus;
+  e.relay = relayStatus;
+  e.rssi = wifiRSSI;
+
+  e.eventID = ++eventCounter;
+
+  if (queueDepth == QUEUE_SIZE) {
+    front = (front + 1) % QUEUE_SIZE;
+    queueDepth--;
+
+    Serial.println("Queue Full: Oldest Event Dropped");
+  }
+
+  eventQueue[rear] = e;
+
+  rear = (rear + 1) % QUEUE_SIZE;
+  queueDepth++;
+
+  Serial.print("Event Stored: ");
+  Serial.println(e.eventID);
+}
+
+// Read battery and detect faults
+void readBattery() {
+
+  cell1 = readVoltage(CELL1_PIN);
+  cell2 = readVoltage(CELL2_PIN);
+  cell3 = readVoltage(CELL3_PIN);
+
+  weakestCell = min(cell1, min(cell2, cell3));
+  strongestCell = max(cell1, max(cell2, cell3));
+Serial.println("DEBUG - Cell Values:");
+Serial.println(cell1);
+Serial.println(cell2);
+Serial.println(cell3);
+Serial.print("Calculated Weakest: ");
+Serial.println(weakestCell);
+  faultStatus = 0;
+
+  if (weakestCell < 1.0) {
+    faultStatus = 1;
+  }
+
+  relayStatus = faultStatus;
+
+  digitalWrite(RELAY_PIN, relayStatus);
+  digitalWrite(RED_LED, faultStatus);
+  digitalWrite(GREEN_LED, !faultStatus);
+
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiRSSI = WiFi.RSSI();
+  } else {
+    wifiRSSI = -100;
+  }
+
+  Serial.println("\n----- BMS DATA -----");
+
+  Serial.print("Cell 1: ");
+  Serial.println(cell1);
+
+
+  Serial.print("Cell 2: ");
+  Serial.println(cell2);
+
+  Serial.print("Cell 3: ");
+  Serial.println(cell3);
+
+  Serial.print("Weakest Cell: ");
+  Serial.println(weakestCell);
+
+  Serial.print("Strongest Cell: ");
+  Serial.println(strongestCell);
+
+  Serial.print("Fault Status: ");
+  Serial.println(faultStatus);
+
+  Serial.print("Relay Status: ");
+  Serial.println(relayStatus);
+
+  Serial.print("WiFi RSSI: ");
+  Serial.println(wifiRSSI);
+
+  Serial.print("Queue Depth: ");
+  Serial.println(queueDepth);
+
+  // Event-driven change detection
+  bool changed = firstReading ||
+    abs(cell1 - previousEvent.c1) > 0.03 ||
+    abs(cell2 - previousEvent.c2) > 0.03 ||
+    abs(cell3 - previousEvent.c3) > 0.03 ||
+    faultStatus != previousEvent.fault ||
+    relayStatus != previousEvent.relay;
+
+  if (changed) {
+
+    addEvent();
+
+    previousEvent.c1 = cell1;
+    previousEvent.c2 = cell2;
+    previousEvent.c3 = cell3;
+
+    previousEvent.fault = faultStatus;
+    previousEvent.relay = relayStatus;
+
+    firstReading = false;
+  }
+
+  // Live Blynk telemetry
+  if (Blynk.connected()) {
+
+    Blynk.virtualWrite(V0, cell1);
+    Blynk.virtualWrite(V1, cell2);
+    Blynk.virtualWrite(V2, cell3);
+
+    Blynk.virtualWrite(V3, weakestCell);
+    Blynk.virtualWrite(V4, strongestCell);
+
+    Blynk.virtualWrite(V5, relayStatus);
+    Blynk.virtualWrite(V6, faultStatus);
+
+    Blynk.virtualWrite(V7, wifiRSSI);
+    Blynk.virtualWrite(V8, queueDepth);
+
+    Blynk.virtualWrite(V9, 1);
+  }
+}
+
+// Upload stored FIFO events
+void uploadEvent() {
+
+  if (!Blynk.connected()) return;
+
+  if (queueDepth == 0) return;
+
+  Event e = eventQueue[front];
+
+  Blynk.virtualWrite(V10, 1);
+  Blynk.virtualWrite(V11, e.eventID);
+
+  Blynk.virtualWrite(V12, e.c1);
+  Blynk.virtualWrite(V13, e.c2);
+  Blynk.virtualWrite(V14, e.c3);
+
+  Blynk.virtualWrite(V15, e.weakest);
+  Blynk.virtualWrite(V16, e.strongest);
+
+  Blynk.virtualWrite(V17, e.fault);
+  Blynk.virtualWrite(V18, e.relay);
+
+  front = (front + 1) % QUEUE_SIZE;
+  queueDepth--;
+
+  Blynk.virtualWrite(V8, queueDepth);
+
+  Serial.print("Queued Event Uploaded: ");
+  Serial.println(e.eventID);
+
+  Serial.print("Remaining Queue: ");
+  Serial.println(queueDepth);
+}
+
+// WiFi and Blynk reconnection
+void connectionManager() {
+
+  unsigned long now = millis();
+
+  if (WiFi.status() != WL_CONNECTED) {
+
+    wifiConnected = false;
+
+    if (now - lastWiFiAttempt >= 5000) {
+
+      lastWiFiAttempt = now;
+
+      Serial.println("Reconnecting WiFi...");
+
+      WiFi.begin(ssid, pass);
+    }
+
+  } else {
+
+    wifiConnected = true;
+
+    if (!Blynk.connected()) {
+
+      if (now - lastBlynkAttempt >= 5000) {
+
+        lastBlynkAttempt = now;
+
+        Serial.println("Connecting to Blynk...");
+
+        Blynk.connect(5000);
+      }
+    }
+  }
+
+  if (Blynk.connected()) {
+    Serial.println("Blynk Connected Successfully!");
+    Blynk.virtualWrite(V9, 1);
+}
+else {
+    Serial.println("Blynk Not Connected!");
+  }
+}
+
+// Setup
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(GREEN_LED, OUTPUT);
+
+  analogReadResolution(12);
+
+  digitalWrite(RELAY_PIN, LOW);
+  digitalWrite(RED_LED, LOW);
+  digitalWrite(GREEN_LED, HIGH);
+
+  Serial.println("BMS Monitoring System Starting");
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(ssid, pass);
+
+  Blynk.config(BLYNK_AUTH_TOKEN);
+
+  timer.setInterval(2000L, readBattery);
+  timer.setInterval(1000L, connectionManager);
+  timer.setInterval(1500L, uploadEvent);
+}
+
+// Main loop
+void loop() {
+
+  if (Blynk.connected()) {
+    Blynk.run();
+  }
+
+  timer.run();
+}
