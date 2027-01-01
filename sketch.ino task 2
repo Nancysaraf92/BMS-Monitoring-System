@@ -1,0 +1,81 @@
+const int sensorPin = A0;
+const int relayPin = 8;
+
+const int TRIP_LIMIT = 700;
+const int RESET_LIMIT = 650;
+
+const unsigned long SAMPLE_TIME = 100;
+const unsigned long RECOVERY_TIME = 3000;
+
+unsigned long previousTime = 0;
+unsigned long recoveryStart = 0;
+
+bool relayON = true;
+bool fault = false;
+bool recovering = false;
+
+void setup() {
+  Serial.begin(9600);
+
+  pinMode(relayPin, OUTPUT);
+
+  digitalWrite(relayPin, HIGH);
+
+  Serial.println("Protection Relay System Started");
+  Serial.println("System Status: SAFE");
+}
+
+void loop() {
+  unsigned long currentTime = millis();
+
+  if (currentTime - previousTime >= SAMPLE_TIME) {
+    previousTime = currentTime;
+
+    int sensorValue = analogRead(sensorPin);
+
+    Serial.print("Sensor Value: ");
+    Serial.println(sensorValue);
+
+    // Overload detection
+    if (sensorValue >= TRIP_LIMIT) {
+      if (!fault) {
+        fault = true;
+        recovering = false;
+        relayON = false;
+
+        digitalWrite(relayPin, LOW);
+
+        Serial.println("FAULT DETECTED!");
+        Serial.println("Relay OFF");
+      }
+    }
+
+    // Fault recovery
+    if (fault && sensorValue <= RESET_LIMIT) {
+
+      if (!recovering) {
+        recovering = true;
+        recoveryStart = currentTime;
+
+        Serial.println("Fault Cleared");
+        Serial.println("Recovery Started");
+      }
+
+      if (currentTime - recoveryStart >= RECOVERY_TIME) {
+        fault = false;
+        recovering = false;
+        relayON = true;
+
+        digitalWrite(relayPin, HIGH);
+
+        Serial.println("Recovery Complete");
+        Serial.println("Relay ON - SAFE");
+      }
+    }
+
+    // If fault returns during recovery
+    if (fault && sensorValue > RESET_LIMIT) {
+      recovering = false;
+    }
+  }
+}
