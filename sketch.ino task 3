@@ -1,0 +1,118 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// Timer
+unsigned long previousMillis = 0;
+const unsigned long interval = 3000;
+
+// Page control
+int currentPage = 0;
+
+// Fault mode ON for testing
+bool fault = true;
+
+// Previous display
+String oldLine1 = "";
+String oldLine2 = "";
+
+// Flicker-free LCD update
+void updateLCD(String line1, String line2) {
+
+  if (line1 != oldLine1) {
+    lcd.setCursor(0, 0);
+    lcd.print(line1);
+
+    for (int i = line1.length(); i < 16; i++) {
+      lcd.print(" ");
+    }
+
+    oldLine1 = line1;
+  }
+
+  if (line2 != oldLine2) {
+    lcd.setCursor(0, 1);
+    lcd.print(line2);
+
+    for (int i = line2.length(); i < 16; i++) {
+      lcd.print(" ");
+    }
+
+    oldLine2 = line2;
+  }
+}
+
+// Page 1
+void showPage1() {
+  updateLCD("BATTERY STATUS", "V:48.5 SOC:85%");
+}
+
+// Page 2
+void showPage2() {
+  updateLCD("SYSTEM STATUS", "NORMAL BAT:OK");
+}
+
+// Page 3
+void showPage3() {
+  updateLCD("TELEMETRY", "I:2.5A TEMP:32C");
+}
+
+// Fault screen
+void showFault() {
+  updateLCD("BATTERY FAULT", "CHECK SYSTEM");
+}
+
+void setup() {
+
+  lcd.init();
+  lcd.backlight();
+
+  oldLine1 = "";
+  oldLine2 = "";
+
+  if (fault) {
+    showFault();
+  }
+  else {
+    showPage1();
+  }
+}
+
+void loop() {
+
+  unsigned long currentMillis = millis();
+
+  // Fault override
+  if (fault) {
+    showFault();
+    return;
+  }
+
+  // Automatic page rotation
+  if (currentMillis - previousMillis >= interval) {
+
+    previousMillis = currentMillis;
+
+    currentPage++;
+
+    if (currentPage > 2) {
+      currentPage = 0;
+    }
+
+    switch (currentPage) {
+
+      case 0:
+        showPage1();
+        break;
+
+      case 1:
+        showPage2();
+        break;
+
+      case 2:
+        showPage3();
+        break;
+    }
+  }
+}
