@@ -1,0 +1,120 @@
+// MODULAR BATTERY MANAGEMENT SYSTEM
+// Task 1 - BMS Engine Design
+
+#define CELL_COUNT 4
+
+float cellVoltage[CELL_COUNT] = {
+  3.70, 3.65, 3.80, 3.60
+};
+
+float SOC = 80.0;
+float dischargeRate = 1.0;
+
+float maxVoltage, minVoltage;
+float imbalance;
+float previousImbalance = -1;
+
+int strongestCell, weakestCell;
+
+// Function 1: Battery Analysis
+void analyzeBattery()
+{
+  maxVoltage = cellVoltage[0];
+  minVoltage = cellVoltage[0];
+
+  strongestCell = 0;
+  weakestCell = 0;
+
+  for (int i = 0; i < CELL_COUNT; i++)
+  {
+    if (cellVoltage[i] > maxVoltage)
+    {
+      maxVoltage = cellVoltage[i];
+      strongestCell = i;
+    }
+
+    if (cellVoltage[i] < minVoltage)
+    {
+      minVoltage = cellVoltage[i];
+      weakestCell = i;
+    }
+  }
+
+  imbalance = maxVoltage - minVoltage;
+}
+
+// Function 2: Adaptive Threshold
+float calculateThreshold()
+{
+  float threshold = 0.05;
+
+  threshold += (100 - SOC) * 0.0002;
+  threshold += dischargeRate * 0.01;
+
+  return threshold;
+}
+
+// Function 3: Display Results
+void displayResults()
+{
+  Serial.println("\n===== BMS REPORT =====");
+
+  for (int i = 0; i < CELL_COUNT; i++)
+  {
+    Serial.print("Cell ");
+    Serial.print(i + 1);
+    Serial.print(" Voltage: ");
+
+    Serial.println(cellVoltage[i]);
+  }
+
+  Serial.print("Strongest Cell: ");
+  Serial.println(strongestCell + 1);
+
+  Serial.print("Weakest Cell: ");
+  Serial.println(weakestCell + 1);
+
+  Serial.print("Voltage Imbalance: ");
+  Serial.println(imbalance, 3);
+
+  float threshold = calculateThreshold();
+
+  Serial.print("Adaptive Threshold: ");
+  Serial.println(threshold, 3);
+
+  if (imbalance > threshold)
+    Serial.println("WARNING: HIGH IMBALANCE");
+
+  else
+    Serial.println("Battery Status: BALANCED");
+
+  if (previousImbalance < 0)
+    Serial.println("Trend: Initial Reading");
+
+  else if (imbalance > previousImbalance)
+    Serial.println("Trend: INCREASING");
+
+  else if (imbalance < previousImbalance)
+    Serial.println("Trend: DECREASING");
+
+  else
+    Serial.println("Trend: STABLE");
+
+  previousImbalance = imbalance;
+
+  Serial.println("======================");
+}
+
+void setup()
+{
+  Serial.begin(115200);
+  Serial.println("BMS ENGINE STARTED");
+}
+
+void loop()
+{
+  analyzeBattery();
+  displayResults();
+
+  delay(2000);
+}
