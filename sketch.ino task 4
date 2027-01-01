@@ -1,0 +1,497 @@
+#include <Arduino.h>
+
+// =====================================
+// 1. FOUR OPERATING STATES
+// =====================================
+
+enum SystemState {
+  NORMAL,
+  DEGRADED,
+  FAILSAFE,
+  SHUTDOWN
+};
+
+SystemState currentState = NORMAL;
+
+// =====================================
+// 2. FAULT IDENTIFICATION
+// =====================================
+
+enum FaultID {
+  NO_FAULT,
+  BATTERY_FAULT,
+  RELAY_FAULT,
+  COMMUNICATION_FAULT,
+  ADC_FROZEN
+};
+
+// Fault flags
+bool batteryFault = false;
+bool relayFault = false;
+bool communicationFault = false;
+bool adcFault = false;
+
+// =====================================
+// 3. ADC SIMULATION
+// =====================================
+
+int adcValue = 1000;
+
+bool adcFreezeSimulation = false;
+
+unsigned long lastADCTime = 0;
+unsigned long lastADCChange = 0;
+
+const unsigned long ADC_INTERVAL = 500;
+const unsigned long ADC_TIMEOUT = 3000;
+
+// =====================================
+// 4. RECOVERY VERIFICATION
+// =====================================
+
+int recoveryCount = 0;
+
+const int REQUIRED_CHECKS = 3;
+
+unsigned long lastVerification = 0;
+
+const unsigned long VERIFY_INTERVAL = 1000;
+
+// =====================================
+// 5. STATE AND FAULT NAMES
+// =====================================
+
+const char* stateName(SystemState state) {
+
+  switch (state) {
+
+    case NORMAL:
+      return "NORMAL";
+
+    case DEGRADED:
+      return "DEGRADED";
+
+    case FAILSAFE:
+      return "FAILSAFE";
+
+    case SHUTDOWN:
+      return "SHUTDOWN";
+  }
+
+  return "UNKNOWN";
+}
+
+const char* faultName(FaultID id) {
+
+  switch (id) {
+
+    case BATTERY_FAULT:
+      return "BATTERY_FAULT";
+
+    case RELAY_FAULT:
+      return "RELAY_FAULT";
+
+    case COMMUNICATION_FAULT:
+      return "COMMUNICATION_FAULT";
+
+    case ADC_FROZEN:
+      return "ADC_FROZEN";
+
+    default:
+      return "NO_FAULT";
+  }
+}
+
+// =====================================
+// 6. STRUCTURED FAULT LOGGING
+// =====================================
+
+void logFault(FaultID fault) {
+
+  Serial.println("\n--- FAULT DETECTED ---");
+
+  Serial.print("Timestamp: ");
+  Serial.print(millis());
+  Serial.println(" ms");
+
+  Serial.print("Fault ID: ");
+  Serial.println(faultName(fault));
+
+  Serial.println("----------------------");
+}
+
+// =====================================
+// 7. STATE TRANSITION LOGGING
+// =====================================
+
+void changeState(SystemState newState, FaultID fault) {
+
+  if (newState == currentState) return;
+
+  Serial.println("\n--- STATE TRANSITION LOG ---");
+
+  Serial.print("Timestamp: ");
+  Serial.print(millis());
+  Serial.println(" ms");
+
+  Serial.print("Previous State: ");
+  Serial.println(stateName(currentState));
+
+  Serial.print("New State: ");
+  Serial.println(stateName(newState));
+
+  Serial.print("Fault ID: ");
+  Serial.println(faultName(fault));
+
+  currentState = newState;
+
+  Serial.println("----------------------------");
+}
+
+// =====================================
+// 8. ADC FROZEN VALUE DETECTION
+// =====================================
+
+void monitorADC() {
+
+  unsigned long now = millis();
+
+  // Simulated ADC reading
+  if (now - lastADCTime >= ADC_INTERVAL) {
+
+    lastADCTime = now;
+
+    if (!adcFreezeSimulation) {
+
+      adcValue++;
+
+      lastADCChange = now;
+    }
+  }
+
+  // Automatic frozen value detection
+  if (adcFreezeSimulation &&
+      !adcFault &&
+      now - lastADCChange >= ADC_TIMEOUT) {
+
+    adcFault = true;
+
+    Serial.println("\nADC FROZEN VALUE DETECTED!");
+
+    logFault(ADC_FROZEN);
+  }
+}
+
+// =====================================
+// 9. FAULT STATE MACHINE
+// =====================================
+
+void checkSystem() {
+
+  if (currentState == SHUTDOWN) return;
+
+  // Critical faults
+  if (batteryFault) {
+
+    changeState(FAILSAFE, BATTERY_FAULT);
+    recoveryCount = 0;
+    return;
+  }
+
+  if (relayFault) {
+
+    changeState(FAILSAFE, RELAY_FAULT);
+    recoveryCount = 0;
+    return;
+  }
+
+  if (adcFault) {
+
+    changeState(FAILSAFE, ADC_FROZEN);
+    recoveryCount = 0;
+    return;
+  }
+
+  // Communication fault
+  if (communicationFault) {
+
+    changeState(DEGRADED, COMMUNICATION_FAULT);
+    return;
+  }
+
+  // DEGRADED can return to NORMAL
+  if (currentState == DEGRADED) {
+
+    changeState(NORMAL, NO_FAULT);
+  }
+
+  // FAILSAFE must wait for verification
+}
+
+// =====================================
+// 10. STRUCTURED RECOVERY
+// =====================================
+
+void verifyRecovery() {
+
+  if (currentState != FAILSAFE) {
+
+    Serial.println("System is not in FAILSAFE.");
+    return;
+  }
+
+  // All faults must be cleared first
+  if (batteryFault || relayFault ||
+      communicationFault || adcFault) {
+
+    recoveryCount = 0;
+
+    Serial.println("Recovery FAILED.");
+    Serial.println("Fault still active.");
+
+    return;
+  }
+
+  unsigned long now = millis();
+
+  // Wait between successful checks
+  if (recoveryCount > 0 &&
+      now - lastVerification < VERIFY_INTERVAL) {
+
+    Serial.println("Wait before next verification.");
+    return;
+  }
+
+  lastVerification = now;
+
+  recoveryCount++;
+
+  Serial.print("Recovery Verification: ");
+
+  Serial.print(recoveryCount);
+
+  Serial.print("/");
+
+  Serial.println(REQUIRED_CHECKS);
+
+  if (recoveryCount >= REQUIRED_CHECKS) {
+
+    Serial.println("Recovery verification PASSED.");
+
+    recoveryCount = 0;
+
+    changeState(NORMAL, NO_FAULT);
+  }
+}
+
+// =====================================
+// 11. SYSTEM STATUS
+// =====================================
+
+void showStatus() {
+
+  Serial.println("\n--- SYSTEM STATUS ---");
+
+  Serial.print("Current State: ");
+  Serial.println(stateName(currentState));
+
+  Serial.print("Battery Fault: ");
+  Serial.println(batteryFault);
+
+  Serial.print("Relay Fault: ");
+  Serial.println(relayFault);
+
+  Serial.print("Communication Fault: ");
+  Serial.println(communicationFault);
+
+  Serial.print("ADC Fault: ");
+  Serial.println(adcFault);
+
+  Serial.print("ADC Value: ");
+  Serial.println(adcValue);
+
+  Serial.println("---------------------");
+}
+
+// =====================================
+// 12. SERIAL COMMAND PROCESSING
+// =====================================
+
+void processCommand(char command) {
+
+  if (currentState == SHUTDOWN) {
+
+    Serial.println("System is SHUTDOWN. Restart simulation.");
+    return;
+  }
+
+  switch (command) {
+
+    case 'b':
+
+      if (!batteryFault) {
+
+        batteryFault = true;
+
+        logFault(BATTERY_FAULT);
+      }
+
+      break;
+
+    case 'r':
+
+      if (!relayFault) {
+
+        relayFault = true;
+
+        logFault(RELAY_FAULT);
+      }
+
+      break;
+
+    case 'c':
+
+      if (!communicationFault) {
+
+        communicationFault = true;
+
+        logFault(COMMUNICATION_FAULT);
+      }
+
+      break;
+
+    case 'a':
+
+      adcFreezeSimulation = true;
+
+      Serial.println("ADC freeze simulation started.");
+
+      Serial.println("Waiting for automatic detection...");
+
+      break;
+
+    case 'k':
+
+      batteryFault = false;
+      relayFault = false;
+      communicationFault = false;
+      adcFault = false;
+
+      adcFreezeSimulation = false;
+
+      lastADCChange = millis();
+
+      recoveryCount = 0;
+
+      Serial.println("Fault flags cleared.");
+
+      Serial.println("Run recovery verification.");
+
+      break;
+
+    case 'v':
+
+      verifyRecovery();
+
+      break;
+
+    case 's':
+
+      changeState(SHUTDOWN, NO_FAULT);
+
+      Serial.println("System shutdown activated.");
+
+      break;
+
+    case 'w':
+
+      Serial.println("Restart the simulation to wake the system.");
+
+      break;
+
+    case 'p':
+
+      showStatus();
+
+      break;
+
+    case 'h':
+
+      Serial.println("\nCOMMAND LIST");
+
+      Serial.println("b = Battery Fault");
+      Serial.println("r = Relay Fault");
+      Serial.println("c = Communication Fault");
+      Serial.println("a = ADC Freeze");
+      Serial.println("k = Clear Faults");
+      Serial.println("v = Verify Recovery");
+      Serial.println("s = Shutdown");
+      Serial.println("p = System Status");
+      Serial.println("h = Help");
+
+      break;
+
+    default:
+
+      Serial.println("Invalid command. Type h for help.");
+
+      break;
+  }
+
+  checkSystem();
+}
+
+// =====================================
+// 13. SETUP
+// =====================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  unsigned long now = millis();
+
+  lastADCTime = now;
+
+  lastADCChange = now;
+
+  Serial.println("\n================================");
+
+  Serial.println("EV BATTERY MANAGEMENT SYSTEM");
+
+  Serial.println("FAULT STATE MACHINE STARTED");
+
+  Serial.println("Initial State: NORMAL");
+
+  Serial.println("================================");
+
+  Serial.println("Type h for available commands.");
+}
+
+// =====================================
+// 14. MAIN LOOP
+// =====================================
+
+void loop() {
+
+  // Read serial commands
+  while (Serial.available()) {
+
+    char command = Serial.read();
+
+    if (command != '\n' && command != '\r' &&
+        command != ' ') {
+
+      processCommand(command);
+    }
+  }
+
+  if (currentState != SHUTDOWN) {
+
+    monitorADC();
+
+    checkSystem();
+  }
+
+  delay(20);
+}
